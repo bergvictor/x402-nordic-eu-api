@@ -1,0 +1,17 @@
+{
+  "name": "x402-nordic-eu-api",
+  "version": "1.0.0",
+  "description": "Cloudflare Workers x402 Pay-Per-Call Base USDC API for live EU Public Procurement Tenders (TED v3) & Norwegian Official Company Registry + Audited Financials + Board Roles (Brreg).",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

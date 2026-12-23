@@ -1,0 +1,9 @@
+name = "x402-nordic-eu-api"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+NETWORK = "base"
+USDC_ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+PAY_TO = "0xb7101421A2275B6C6c19F4bB4513c348337bBdfa"
+FACILITATOR_URL = "https://x402.org/facilitator"

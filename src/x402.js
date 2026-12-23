@@ -61,9 +61,26 @@ export function paymentRequiredResponse(requirements) {
                 properties: {
                   input: {
                     type: 'object',
-                    properties: requirements.outputSchema.input?.queryParams || requirements.outputSchema.input?.pathParams || {},
+                    properties: {
+                      type: { type: 'string', const: 'http' },
+                      method: { type: 'string', const: 'GET' },
+                      queryParams: {
+                        type: 'object',
+                        properties: Object.fromEntries(
+                          Object.entries(requirements.outputSchema.input?.queryParams || requirements.outputSchema.input?.pathParams || {}).map(
+                            ([k, desc]) => [k, { type: String(desc).includes('integer') ? 'integer' : 'string', description: String(desc) }],
+                          ),
+                        ),
+                      },
+                    },
                   },
-                  output: requirements.outputSchema.output || { type: 'object' },
+                  output: {
+                    type: 'object',
+                    properties: {
+                      type: { type: 'string', const: 'json' },
+                      example: requirements.outputSchema.output || { type: 'object' },
+                    },
+                  },
                 },
               },
             },

@@ -20,7 +20,7 @@ function b64DecodeJson(raw) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-export function buildPaymentRequirements({ resource, description, amountAtomic, payTo, network = 'base', asset, outputSchema }) {
+export function buildPaymentRequirements({ resource, description, amountAtomic, payTo, network = 'eip155:8453', asset, outputSchema }) {
   return {
     scheme: 'exact',
     network,
@@ -39,9 +39,27 @@ export function buildPaymentRequirements({ resource, description, amountAtomic, 
 
 export function paymentRequiredResponse(requirements) {
   const body = {
-    x402Version: 1,
+    x402Version: 2,
     error: 'Payment Required (Base Mainnet USDC via x402)',
+    resource: {
+      url: requirements.resource,
+      description: requirements.description,
+      mimeType: 'application/json',
+      serviceName: 'EU Procurement, Norway Financials & Global LEI x402 API',
+    },
     accepts: [requirements],
+    ...(requirements.outputSchema
+      ? {
+          extensions: {
+            bazaar: {
+              info: {
+                input: requirements.outputSchema.input,
+                output: { type: 'json', schema: requirements.outputSchema.output },
+              },
+            },
+          },
+        }
+      : {}),
   };
   return new Response(JSON.stringify(body, null, 2), {
     status: 402,
@@ -56,7 +74,7 @@ export function paymentRequiredResponse(requirements) {
 
 export async function handlePaidRequest({ request, env, routeSpec, handler, fetchImpl = fetch }) {
   const payTo = env.PAY_TO;
-  const network = env.NETWORK || 'base';
+  const network = env.NETWORK || 'eip155:8453';
   const asset = env.USDC_ASSET || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
   const facilitator = (env.FACILITATOR_URL || 'https://x402.org/facilitator').replace(/\/+$/, '');
 

@@ -104,19 +104,34 @@ function buildDiscovery(origin, env) {
 
 function buildOpenApi(origin, env) {
   const paths = {};
+  const asset = env.USDC_ASSET || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+  const network = env.NETWORK || 'eip155:8453';
   for (const r of Object.values(ROUTES)) {
+    const parameters = [];
+    const qParams = r.outputSchema?.input?.queryParams || {};
+    for (const [name, desc] of Object.entries(qParams)) {
+      parameters.push({ name, in: 'query', required: false, description: desc, schema: { type: desc.includes('integer') ? 'integer' : 'string' } });
+    }
+    const pParams = r.outputSchema?.input?.pathParams || {};
+    for (const [name, desc] of Object.entries(pParams)) {
+      parameters.push({ name, in: 'path', required: true, description: desc, schema: { type: 'string', pattern: '^[0-9]{9}$' } });
+    }
     paths[r.path] = {
       get: {
         summary: r.description,
+        description: `${r.description} Paid per call in Base Mainnet USDC via x402 (never settles on 404 or upstream errors).`,
+        parameters,
         'x-payment-info': {
-          protocol: 'x402',
-          network: env.NETWORK || 'base',
-          asset: env.USDC_ASSET || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-          priceUsdc: r.priceUsd,
+          protocols: ['x402'],
+          authMode: 'payment-required',
+          pricingMode: 'fixed',
+          price: { mode: 'fixed', amount: r.priceUsd, currency: 'USD' },
+          network,
+          asset,
           payTo: env.PAY_TO,
         },
         responses: {
-          200: { description: 'Structured JSON response' },
+          200: { description: 'Structured JSON response', content: { 'application/json': { schema: r.outputSchema?.output || { type: 'object' } } } },
           402: { description: 'Payment Required (Base Mainnet USDC via x402)' },
         },
       },
@@ -124,7 +139,17 @@ function buildOpenApi(origin, env) {
   }
   return {
     openapi: '3.1.0',
-    info: { title: 'EU Procurement & Norway Financials x402 API', version: '1.0.0' },
+    info: {
+      title: 'EU Procurement, Norway Financials & Global LEI x402 API',
+      version: '1.1.0',
+      description: 'Official zero-proxy European public procurement tenders (TED Europa v3), Norwegian audited company accounts & board roles (Brønnøysundregistrene), and global corporate LEI verification (GLEIF) — monetized per call in Base Mainnet USDC via x402.',
+      contact: {
+        name: 'Victor Berg',
+        url: 'https://github.com/bergvictor/x402-nordic-eu-api',
+        email: 'bergvictor1999@gmail.com',
+      },
+      'x-guidance': 'Use /v1/eu/tenders for EU/Nordic public procurement opportunities, /v1/norway/companies and /v1/norway/company/{orgNumber} for Norwegian B2B due diligence and audited financials, and /v1/gleif/lei for global corporate LEI lookup. All paid routes return HTTP 402 with x402 v2 Base Mainnet USDC payment requirements and never charge on 404 or upstream errors.',
+    },
     servers: [{ url: origin }],
     paths,
   };
@@ -147,6 +172,10 @@ export async function handleFetch(request, env, { fetchImpl = fetch } = {}) {
 
   if (path === '/' || path === '/.well-known/x402.json') {
     return jsonRes(buildDiscovery(url.origin, env));
+  }
+  if (path === '/favicon.ico' || path === '/favicon.svg') {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B1F3A"/><path d="M18 44V26l14-10 14 10v18H18z" fill="none" stroke="#38BDF8" stroke-width="4"/><rect x="24" y="32" width="4" height="8" fill="#FACC15"/><rect x="30" y="28" width="4" height="12" fill="#38BDF8"/><rect x="36" y="23" width="4" height="17" fill="#FFFFFF"/></svg>';
+    return new Response(svg, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
   }
   if (path === '/health') {
     return jsonRes({ ok: true, service: 'x402-nordic-eu-api', network: env.NETWORK || 'base' });

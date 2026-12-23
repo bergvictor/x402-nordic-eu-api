@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { handleFetch } from './src/worker.js';
 
 const TEST_ENV = {
-  NETWORK: 'base',
+  NETWORK: 'eip155:8453',
   USDC_ASSET: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
   PAY_TO: '0xb7101421A2275B6C6c19F4bB4513c348337bBdfa',
   FACILITATOR_URL: 'https://facilitator.example.test',
@@ -24,9 +24,11 @@ test('Unpaid request returns 402 with valid x402 JSON body + Base64 PAYMENT-REQU
   assert.equal(res.status, 402);
   assert.ok(res.headers.get('PAYMENT-REQUIRED'), 'Missing PAYMENT-REQUIRED header');
   const body = await res.json();
-  assert.equal(body.accepts[0].network, 'base');
+  assert.equal(body.x402Version, 2);
+  assert.equal(body.accepts[0].network, 'eip155:8453');
   assert.equal(body.accepts[0].payTo, TEST_ENV.PAY_TO);
   assert.equal(body.accepts[0].maxAmountRequired, '20000');
+  assert.ok(body.extensions?.bazaar?.info?.input);
 });
 
 test('Invalid facilitator signature is rejected fail-closed with 402 and never calls /settle', async () => {

@@ -122,13 +122,8 @@ function buildOpenApi(origin, env) {
         description: `${r.description} Paid per call in Base Mainnet USDC via x402 (never settles on 404 or upstream errors).`,
         parameters,
         'x-payment-info': {
-          protocols: ['x402'],
-          authMode: 'payment-required',
-          pricingMode: 'fixed',
           price: { mode: 'fixed', amount: r.priceUsd, currency: 'USD' },
-          network,
-          asset,
-          payTo: env.PAY_TO,
+          protocols: [{ x402: { network, asset, payTo: env.PAY_TO } }],
         },
         responses: {
           200: { description: 'Structured JSON response', content: { 'application/json': { schema: r.outputSchema?.output || { type: 'object' } } } },

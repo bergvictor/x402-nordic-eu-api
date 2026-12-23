@@ -54,7 +54,17 @@ export function paymentRequiredResponse(requirements) {
             bazaar: {
               info: {
                 input: requirements.outputSchema.input,
-                output: { type: 'json', schema: requirements.outputSchema.output },
+                output: { type: 'json', example: requirements.outputSchema.example || { ok: true } },
+              },
+              schema: {
+                type: 'object',
+                properties: {
+                  input: {
+                    type: 'object',
+                    properties: requirements.outputSchema.input?.queryParams || requirements.outputSchema.input?.pathParams || {},
+                  },
+                  output: requirements.outputSchema.output || { type: 'object' },
+                },
               },
             },
           },

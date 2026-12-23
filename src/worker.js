@@ -114,7 +114,7 @@ function buildOpenApi(origin, env) {
     }
     const pParams = r.outputSchema?.input?.pathParams || {};
     for (const [name, desc] of Object.entries(pParams)) {
-      parameters.push({ name, in: 'path', required: true, description: desc, schema: { type: 'string', pattern: '^[0-9]{9}$' } });
+      parameters.push({ name, in: 'path', required: true, description: desc, example: '923609016', schema: { type: 'string', pattern: '^[0-9]{9}$', example: '923609016' } });
     }
     paths[r.path] = {
       get: {
@@ -258,25 +258,41 @@ export async function handleFetch(request, env, { fetchImpl = fetch } = {}) {
     });
   }
 
-  const finMatch = path.match(/^\/v1\/norway\/company\/(\d{9})\/financials$/);
+  const finMatch = path.match(/^\/v1\/norway\/company\/([^/]+)\/financials$/);
   if (finMatch) {
+    const orgNumber = decodeURIComponent(finMatch[1]);
     return handlePaidRequest({
       request,
       env,
       routeSpec: ROUTES.norwayFinancials,
       fetchImpl,
-      handler: () => getNorwegianFinancials(finMatch[1]),
+      handler: () => {
+        if (!/^\d{9}$/.test(orgNumber)) {
+          const err = new Error('orgNumber must be a 9-digit Norwegian organization number (e.g. 923609016)');
+          err.status = 400;
+          throw err;
+        }
+        return getNorwegianFinancials(orgNumber);
+      },
     });
   }
 
-  const profMatch = path.match(/^\/v1\/norway\/company\/(\d{9})$/);
+  const profMatch = path.match(/^\/v1\/norway\/company\/([^/]+)$/);
   if (profMatch) {
+    const orgNumber = decodeURIComponent(profMatch[1]);
     return handlePaidRequest({
       request,
       env,
       routeSpec: ROUTES.norwayDeepProfile,
       fetchImpl,
-      handler: () => getNorwegianDeepProfile(profMatch[1]),
+      handler: () => {
+        if (!/^\d{9}$/.test(orgNumber)) {
+          const err = new Error('orgNumber must be a 9-digit Norwegian organization number (e.g. 923609016)');
+          err.status = 400;
+          throw err;
+        }
+        return getNorwegianDeepProfile(orgNumber);
+      },
     });
   }
 

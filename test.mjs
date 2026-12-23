@@ -20,6 +20,10 @@ test('Discovery endpoints (/, /.well-known/x402.json, /.well-known/agent-card.js
 });
 
 test('Unpaid request returns 402 with valid x402 JSON body + Base64 PAYMENT-REQUIRED header', async () => {
+  for (const p of ['/v1/norway/company/923609016', '/v1/norway/company/%7BorgNumber%7D', '/v1/norway/company/%7BorgNumber%7D/financials']) {
+    const r = await handleFetch(new Request(`https://api.example.workers.dev${p}`), TEST_ENV);
+    assert.equal(r.status, 402, `Expected 402 for ${p}`);
+  }
   const res = await handleFetch(new Request('https://api.example.workers.dev/v1/norway/company/923609016'), TEST_ENV);
   assert.equal(res.status, 402);
   assert.ok(res.headers.get('PAYMENT-REQUIRED'), 'Missing PAYMENT-REQUIRED header');

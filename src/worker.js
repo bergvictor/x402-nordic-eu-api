@@ -161,11 +161,13 @@ async function handleMcpRequest(request, env, origin, fetchImpl) {
     const res = await verifyAndExecutePaid({ ...dispatch, paymentRaw, env, fetchImpl });
     if (!res.ok) {
       if (res.status === 402 && res.requirements) {
+        const prBody = buildPaymentRequiredBody(res.requirements, SERVICE_TITLE);
+        const prHeader = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(prBody))));
         return jsonRes({
           jsonrpc: '2.0',
           id,
-          error: { code: 402, message: res.error || 'Payment Required (Base Mainnet USDC via x402)', data: buildPaymentRequiredBody(res.requirements, SERVICE_TITLE) },
-        }, 402);
+          error: { code: 402, message: res.error || 'Payment Required (Base Mainnet USDC via x402)', data: prBody },
+        }, 402, { 'PAYMENT-REQUIRED': prHeader });
       }
       return jsonRes({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: res.error, charged: false }) }] } });
     }
@@ -234,7 +236,7 @@ export const ROUTES = {
   },
 };
 
-function jsonRes(obj, status = 200) {
+function jsonRes(obj, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(obj, null, 2), {
     status,
     headers: {
@@ -242,6 +244,7 @@ function jsonRes(obj, status = 200) {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Content-Type, X-PAYMENT, PAYMENT-SIGNATURE',
       'Access-Control-Expose-Headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE',
+      ...extraHeaders,
     },
   });
 }
@@ -336,6 +339,19 @@ export async function handleFetch(request, env, { fetchImpl = fetch } = {}) {
 
   if (path === '/mcp' && request.method === 'POST') {
     return handleMcpRequest(request, env, url.origin, fetchImpl);
+  }
+  if (path === '/mcp' && request.method === 'GET') {
+    return jsonRes({
+      name: 'x402-nordic-eu-api',
+      title: SERVICE_TITLE,
+      version: '1.2.1',
+      transport: 'streamable-http',
+      endpoint: `${url.origin}/mcp`,
+      registry: 'io.github.bergvictor/x402-nordic-eu-api',
+      freeMethods: ['initialize', 'ping', 'tools/list', 'tools/call(service_info)'],
+      tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
+      x402: { network: env.NETWORK || 'eip155:8453', asset: env.USDC_ASSET, payTo: env.PAY_TO, facilitator: env.FACILITATOR_URL || 'https://facilitator.payai.network' },
+    });
   }
   if (path === '/.well-known/x402') {
     return jsonRes({

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.bergvictor/x402-nordic-eu-api",
+  "title": "EU Procurement, Norway Financials & Global LEI x402 MCP",
+  "description": "Live EU TED v3 tenders, Norwegian Bronnoysundregistrene companies & audited annual financials, and GLEIF LEI lookup over Streamable HTTP MCP with pay-per-call Base Mainnet USDC (x402 v2).",
+  "repository": {
+    "url": "https://github.com/bergvictor/x402-nordic-eu-api",
+    "source": "github"
+  },
+  "version": "1.2.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://x402-nordic-eu-api.levitinvlad.workers.dev/mcp"
+    }
+  ]
+}

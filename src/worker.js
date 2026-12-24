@@ -10,7 +10,176 @@ import {
   searchGleifLei,
   searchNorwegianCompanies,
 } from './clients.js';
-import { handlePaidRequest } from './x402.js';
+import { buildPaymentRequiredBody, handlePaidRequest, verifyAndExecutePaid } from './x402.js';
+
+const SERVICE_TITLE = 'EU Procurement, Norway Financials & Global LEI x402 API';
+
+const MCP_TOOLS = [
+  {
+    name: 'service_info',
+    description: 'Free tool returning pricing, Base Mainnet USDC x402 payment details, and endpoint catalog.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'search_eu_tenders',
+    description: 'Search live European public procurement tenders (EU TED v3). Paid: $0.01 Base USDC via x402.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        keyword: { type: 'string' },
+        country: { type: 'string', description: 'ISO-3 country code e.g. NOR, DEU' },
+        cpv: { type: 'string' },
+        publishedFrom: { type: 'string', description: 'YYYY-MM-DD' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+    },
+  },
+  {
+    name: 'search_norway_companies',
+    description: 'Search Norwegian official business registry (Brreg). Paid: $0.01 Base USDC via x402.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        nace: { type: 'string' },
+        municipality: { type: 'string' },
+        orgForm: { type: 'string' },
+        minEmployees: { type: 'integer' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+    },
+  },
+  {
+    name: 'get_norway_company_profile',
+    description: 'Deep Norwegian company profile: entity + audited financials + CEO/board/auditor. Paid: $0.02 Base USDC via x402.',
+    inputSchema: {
+      type: 'object',
+      required: ['orgNumber'],
+      properties: { orgNumber: { type: 'string', pattern: '^[0-9]{9}$' } },
+    },
+  },
+  {
+    name: 'get_norway_company_financials',
+    description: 'Latest audited annual financial statements from Norway Regnskapsregisteret. Paid: $0.01 Base USDC via x402.',
+    inputSchema: {
+      type: 'object',
+      required: ['orgNumber'],
+      properties: { orgNumber: { type: 'string', pattern: '^[0-9]{9}$' } },
+    },
+  },
+  {
+    name: 'search_gleif_lei',
+    description: 'Search 2.5M+ global corporate Legal Entity Identifiers (GLEIF). Paid: $0.01 Base USDC via x402.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, country: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 25 } },
+    },
+  },
+];
+
+async function handleMcpRequest(request, env, origin, fetchImpl) {
+  let msg;
+  try {
+    msg = await request.json();
+  } catch {
+    return jsonRes({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }, 400);
+  }
+  const id = msg?.id ?? null;
+  const method = msg?.method;
+  if (method === 'notifications/initialized') return new Response(null, { status: 202, headers: { 'Access-Control-Allow-Origin': '*' } });
+  if (method === 'ping') return jsonRes({ jsonrpc: '2.0', id, result: {} });
+  if (method === 'initialize') {
+    return jsonRes({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'x402-nordic-eu-api', version: '1.2.0' },
+      },
+    });
+  }
+  if (method === 'tools/list') {
+    return jsonRes({ jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } });
+  }
+  if (method === 'tools/call') {
+    const name = msg?.params?.name;
+    const args = msg?.params?.arguments || {};
+    if (name === 'service_info') {
+      return jsonRes({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(buildDiscovery(origin, env), null, 2) }] },
+      });
+    }
+    const paymentRaw = msg?.params?._meta?.['x402/payment'] || request.headers.get('PAYMENT-SIGNATURE') || request.headers.get('X-PAYMENT');
+    const dispatch = {
+      search_eu_tenders: {
+        routeSpec: ROUTES.euTenders,
+        resourceUrl: `${origin}/v1/eu/tenders`,
+        handler: async () => {
+          const tenders = await searchEuTenders({ keyword: args.keyword || '', country: args.country || '', cpv: args.cpv || '', publishedFrom: args.publishedFrom || '', limit: Number(args.limit || 20) });
+          return { count: tenders.length, tenders };
+        },
+      },
+      search_norway_companies: {
+        routeSpec: ROUTES.norwayCompanies,
+        resourceUrl: `${origin}/v1/norway/companies`,
+        handler: async () => {
+          const companies = await searchNorwegianCompanies({ query: args.query || '', nace: args.nace || '', municipality: args.municipality || '', orgForm: args.orgForm || '', minEmployees: args.minEmployees ?? null, limit: Number(args.limit || 20) });
+          return { count: companies.length, companies };
+        },
+      },
+      get_norway_company_profile: {
+        routeSpec: ROUTES.norwayDeepProfile,
+        resourceUrl: `${origin}/v1/norway/company/${encodeURIComponent(String(args.orgNumber || '{orgNumber}'))}`,
+        handler: () => {
+          if (!/^\d{9}$/.test(String(args.orgNumber || ''))) { const e = new Error('orgNumber must be 9 digits'); e.status = 400; throw e; }
+          return getNorwegianDeepProfile(String(args.orgNumber));
+        },
+      },
+      get_norway_company_financials: {
+        routeSpec: ROUTES.norwayFinancials,
+        resourceUrl: `${origin}/v1/norway/company/${encodeURIComponent(String(args.orgNumber || '{orgNumber}'))}/financials`,
+        handler: () => {
+          if (!/^\d{9}$/.test(String(args.orgNumber || ''))) { const e = new Error('orgNumber must be 9 digits'); e.status = 400; throw e; }
+          return getNorwegianFinancials(String(args.orgNumber));
+        },
+      },
+      search_gleif_lei: {
+        routeSpec: ROUTES.gleifLei,
+        resourceUrl: `${origin}/v1/gleif/lei`,
+        handler: async () => {
+          const records = await searchGleifLei({ query: args.query || '', country: args.country || '', limit: Number(args.limit || 10) });
+          return { count: records.length, records };
+        },
+      },
+    }[name];
+    if (!dispatch) {
+      return jsonRes({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } }, 400);
+    }
+    const res = await verifyAndExecutePaid({ ...dispatch, paymentRaw, env, fetchImpl });
+    if (!res.ok) {
+      if (res.status === 402 && res.requirements) {
+        return jsonRes({
+          jsonrpc: '2.0',
+          id,
+          error: { code: 402, message: res.error || 'Payment Required (Base Mainnet USDC via x402)', data: buildPaymentRequiredBody(res.requirements, SERVICE_TITLE) },
+        }, 402);
+      }
+      return jsonRes({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: res.error, charged: false }) }] } });
+    }
+    return jsonRes({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        _meta: { 'x402/payment-response': res.receipt },
+        content: [{ type: 'text', text: JSON.stringify(res.data, null, 2) }],
+      },
+    });
+  }
+  return jsonRes({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }, 404);
+}
 
 export const ROUTES = {
   euTenders: {
@@ -156,8 +325,8 @@ export async function handleFetch(request, env, { fetchImpl = fetch } = {}) {
       status: 204,
       headers: {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, X-PAYMENT, PAYMENT-SIGNATURE',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, X-PAYMENT, PAYMENT-SIGNATURE, Mcp-Session-Id',
       },
     });
   }
@@ -165,6 +334,15 @@ export async function handleFetch(request, env, { fetchImpl = fetch } = {}) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
 
+  if (path === '/mcp' && request.method === 'POST') {
+    return handleMcpRequest(request, env, url.origin, fetchImpl);
+  }
+  if (path === '/.well-known/x402') {
+    return jsonRes({
+      version: 1,
+      resources: Object.values(ROUTES).map((r) => `${url.origin}${r.path}`),
+    });
+  }
   if (path === '/' || path === '/.well-known/x402.json') {
     return jsonRes(buildDiscovery(url.origin, env));
   }
@@ -173,27 +351,29 @@ export async function handleFetch(request, env, { fetchImpl = fetch } = {}) {
     return new Response(svg, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } });
   }
   if (path === '/health') {
-    return jsonRes({ ok: true, service: 'x402-nordic-eu-api', network: env.NETWORK || 'base' });
+    return jsonRes({ ok: true, service: 'x402-nordic-eu-api', network: env.NETWORK || 'eip155:8453', facilitator: env.FACILITATOR_URL || 'https://facilitator.payai.network', mcp: `${url.origin}/mcp` });
   }
   if (path === '/openapi.json') {
     return jsonRes(buildOpenApi(url.origin, env));
   }
-  if (path === '/.well-known/agent-card.json') {
+  if (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json') {
     return jsonRes({
-      name: 'EU Procurement, Norway Financials & Global LEI x402 API',
-      description: 'Pay-per-call Base Mainnet USDC API via x402 for EU TED public tenders, Norway Brreg audited financials/roles, and GLEIF global LEI corporate verification.',
+      name: SERVICE_TITLE,
+      description: 'Pay-per-call Base Mainnet USDC API & Streamable HTTP MCP server via x402 for EU TED public tenders, Norway Brreg audited financials/roles, and GLEIF global LEI corporate verification.',
       url: url.origin,
-      version: '1.1.0',
-      capabilities: { x402: true, network: env.NETWORK || 'base', asset: env.USDC_ASSET, payTo: env.PAY_TO },
+      mcp: `${url.origin}/mcp`,
+      version: '1.2.0',
+      capabilities: { x402: true, mcp: true, network: env.NETWORK || 'eip155:8453', asset: env.USDC_ASSET, payTo: env.PAY_TO },
       skills: Object.values(ROUTES).map((r) => ({ id: r.path, name: r.path, description: r.description, priceUsdc: r.priceUsd })),
     });
   }
   if (path === '/llms.txt') {
     const lines = [
-      '# EU Procurement, Norway Financials & Global LEI x402 API',
+      `# ${SERVICE_TITLE}`,
       `Base URL: ${url.origin}`,
-      `Payment Protocol: x402 (HTTP 402, Base Mainnet USDC to ${env.PAY_TO})`,
-      `Discovery JSON: ${url.origin}/.well-known/x402.json`,
+      `Payment Protocol: x402 v2 (HTTP 402, Base Mainnet USDC eip155:8453 to ${env.PAY_TO})`,
+      `Streamable HTTP MCP: POST ${url.origin}/mcp (free initialize, tools/list, and service_info)`,
+      `Discovery JSON: ${url.origin}/.well-known/x402 and ${url.origin}/.well-known/x402.json`,
       `OpenAPI 3.1: ${url.origin}/openapi.json`,
       '',
       '## Paid Endpoints (No API key or signup required — pay per call via x402)',

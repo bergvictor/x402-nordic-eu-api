@@ -1,7 +1,7 @@
 /**
- * x402 Base Mainnet USDC Pay-Per-Call middleware (EIP-3009 facilitator verify + settle).
- * Supports both x402 v1 (X-PAYMENT / JSON body) and v2 (PAYMENT-SIGNATURE / PAYMENT-REQUIRED header).
- * Fail-closed: never delivers paid data without facilitator /verify approval; never settles on upstream errors or 404s.
+ * x402 v2 Base Mainnet USDC Pay-Per-Call middleware (PayAI + Ultravioleta failover facilitator).
+ * Supports HTTP (X-PAYMENT / PAYMENT-SIGNATURE) and Streamable HTTP MCP (_meta["x402/payment"]).
+ * Fail-closed: never delivers paid data without facilitator /verify approval; never settles on 4xx/5xx errors.
  */
 
 function b64Encode(obj) {
@@ -12,6 +12,7 @@ function b64Encode(obj) {
 }
 
 function b64DecodeJson(raw) {
+  if (raw && typeof raw === 'object') return raw;
   const trimmed = String(raw || '').trim();
   if (trimmed.startsWith('{')) return JSON.parse(trimmed);
   const bin = atob(trimmed);
@@ -37,15 +38,15 @@ export function buildPaymentRequirements({ resource, description, amountAtomic, 
   };
 }
 
-export function paymentRequiredResponse(requirements) {
-  const body = {
+export function buildPaymentRequiredBody(requirements, serviceName) {
+  return {
     x402Version: 2,
     error: 'Payment Required (Base Mainnet USDC via x402)',
     resource: {
       url: requirements.resource,
       description: requirements.description,
       mimeType: 'application/json',
-      serviceName: 'EU Procurement, Norway Financials & Global LEI x402 API',
+      serviceName,
     },
     accepts: [requirements],
     ...(requirements.outputSchema
@@ -88,6 +89,10 @@ export function paymentRequiredResponse(requirements) {
         }
       : {}),
   };
+}
+
+export function paymentRequiredResponse(requirements, serviceName = 'EU Procurement, Norway Financials & Global LEI x402 API') {
+  const body = buildPaymentRequiredBody(requirements, serviceName);
   return new Response(JSON.stringify(body, null, 2), {
     status: 402,
     headers: {
@@ -99,14 +104,38 @@ export function paymentRequiredResponse(requirements) {
   });
 }
 
-export async function handlePaidRequest({ request, env, routeSpec, handler, fetchImpl = fetch }) {
+async function callFacilitator(urls, endpoint, body, fetchImpl) {
+  let lastRes = null;
+  let lastData = {};
+  for (const base of urls) {
+    try {
+      const res = await fetchImpl(`${base.replace(/\/+$/, '')}/${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status < 500) return { res, data, base };
+      lastRes = res;
+      lastData = data;
+    } catch {
+      lastRes = { ok: false, status: 502 };
+    }
+  }
+  return { res: lastRes || { ok: false, status: 502 }, data: lastData, base: urls[0] };
+}
+
+export async function verifyAndExecutePaid({ resourceUrl, paymentRaw, env, routeSpec, handler, fetchImpl = fetch }) {
   const payTo = env.PAY_TO;
   const network = env.NETWORK || 'eip155:8453';
   const asset = env.USDC_ASSET || '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
-  const facilitator = (env.FACILITATOR_URL || 'https://x402.org/facilitator').replace(/\/+$/, '');
+  const facilitators = [env.FACILITATOR_URL || 'https://facilitator.payai.network'];
+  if (env.FALLBACK_FACILITATOR_URL && env.FALLBACK_FACILITATOR_URL !== facilitators[0]) {
+    facilitators.push(env.FALLBACK_FACILITATOR_URL);
+  }
 
   const requirements = buildPaymentRequirements({
-    resource: request.url,
+    resource: resourceUrl,
     description: routeSpec.description,
     amountAtomic: routeSpec.amountAtomic,
     payTo,
@@ -115,42 +144,28 @@ export async function handlePaidRequest({ request, env, routeSpec, handler, fetc
     outputSchema: routeSpec.outputSchema,
   });
 
-  const paymentHeader = request.headers.get('X-PAYMENT') || request.headers.get('PAYMENT-SIGNATURE');
-  if (!paymentHeader) {
-    return paymentRequiredResponse(requirements);
-  }
+  if (!paymentRaw) return { ok: false, status: 402, requirements };
 
   let paymentPayload;
   try {
-    paymentPayload = b64DecodeJson(paymentHeader);
+    paymentPayload = b64DecodeJson(paymentRaw);
   } catch {
-    return new Response(JSON.stringify({ error: 'Malformed X-PAYMENT / PAYMENT-SIGNATURE header' }), {
-      status: 402,
-      headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': b64Encode({ x402Version: 1, accepts: [requirements] }) },
-    });
+    return { ok: false, status: 402, error: 'Malformed X-PAYMENT / PAYMENT-SIGNATURE payload', requirements };
   }
 
-  const verifyBody = JSON.stringify({
-    x402Version: paymentPayload.x402Version || 1,
-    paymentPayload,
-    paymentRequirements: requirements,
-  });
+  const x402Version = paymentPayload.x402Version || 2;
+  const verifyReqs = x402Version === 1 ? { ...requirements, network: 'base' } : requirements;
+  const verifyBody = JSON.stringify({ x402Version, paymentPayload, paymentRequirements: verifyReqs });
 
-  const verifyRes = await fetchImpl(`${facilitator}/verify`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: verifyBody,
-  });
-  const verifyData = await verifyRes.json().catch(() => ({}));
+  const { res: verifyRes, data: verifyData, base: chosenFacilitator } = await callFacilitator(facilitators, 'verify', verifyBody, fetchImpl);
   if (!verifyRes.ok || !verifyData.isValid) {
-    return new Response(
-      JSON.stringify({
-        error: 'Payment verification failed',
-        invalidReason: verifyData.invalidReason || `HTTP ${verifyRes.status}`,
-        accepts: [requirements],
-      }),
-      { status: 402, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
-    );
+    return {
+      ok: false,
+      status: 402,
+      error: 'Payment verification failed',
+      invalidReason: verifyData.invalidReason || `HTTP ${verifyRes.status}`,
+      requirements,
+    };
   }
 
   // Execute data lookup BEFORE settling so callers are never charged for 400/404/upstream errors
@@ -158,29 +173,20 @@ export async function handlePaidRequest({ request, env, routeSpec, handler, fetc
   try {
     data = await handler();
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message, charged: false }), {
-      status: err.status || 502,
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    });
+    return { ok: false, status: err.status || 502, error: err.message, charged: false };
   }
   if (data === null) {
-    return new Response(JSON.stringify({ error: 'Resource not found', charged: false }), {
-      status: 404,
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    });
+    return { ok: false, status: 404, error: 'Resource not found', charged: false };
   }
 
-  const settleRes = await fetchImpl(`${facilitator}/settle`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: verifyBody,
-  });
-  const settleData = await settleRes.json().catch(() => ({}));
+  const { res: settleRes, data: settleData } = await callFacilitator([chosenFacilitator], 'settle', verifyBody, fetchImpl);
   if (!settleRes.ok || settleData.success === false) {
-    return new Response(
-      JSON.stringify({ error: 'Payment settlement failed', detail: settleData.errorReason || `HTTP ${settleRes.status}` }),
-      { status: 402, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
-    );
+    return {
+      ok: false,
+      status: 402,
+      error: 'Payment settlement failed',
+      detail: settleData.errorReason || `HTTP ${settleRes.status}`,
+    };
   }
 
   const receipt = {
@@ -189,14 +195,49 @@ export async function handlePaidRequest({ request, env, routeSpec, handler, fetc
     network: settleData.network || network,
     payer: settleData.payer || verifyData.payer || null,
   };
-  const encodedReceipt = b64Encode(receipt);
+  return { ok: true, status: 200, data, receipt, encodedReceipt: b64Encode(receipt) };
+}
 
-  return new Response(JSON.stringify(data, null, 2), {
+export async function handlePaidRequest({ request, env, routeSpec, handler, fetchImpl = fetch, serviceName }) {
+  const paymentHeader = request.headers.get('X-PAYMENT') || request.headers.get('PAYMENT-SIGNATURE');
+  const result = await verifyAndExecutePaid({
+    resourceUrl: request.url,
+    paymentRaw: paymentHeader,
+    env,
+    routeSpec,
+    handler,
+    fetchImpl,
+  });
+
+  if (!result.ok) {
+    if (result.status === 402 && !paymentHeader) {
+      return paymentRequiredResponse(result.requirements, serviceName);
+    }
+    return new Response(
+      JSON.stringify({
+        error: result.error || 'Payment required',
+        ...(result.invalidReason ? { invalidReason: result.invalidReason } : {}),
+        ...(result.detail ? { detail: result.detail } : {}),
+        ...(result.charged === false ? { charged: false } : {}),
+        ...(result.requirements ? { accepts: [result.requirements] } : {}),
+      }),
+      {
+        status: result.status,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...(result.status === 402 && result.requirements ? { 'PAYMENT-REQUIRED': b64Encode(buildPaymentRequiredBody(result.requirements, serviceName)) } : {}),
+          'Access-Control-Allow-Origin': '*',
+        },
+      },
+    );
+  }
+
+  return new Response(JSON.stringify(result.data, null, 2), {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'X-PAYMENT-RESPONSE': encodedReceipt,
-      'PAYMENT-RESPONSE': encodedReceipt,
+      'X-PAYMENT-RESPONSE': result.encodedReceipt,
+      'PAYMENT-RESPONSE': result.encodedReceipt,
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Expose-Headers': 'PAYMENT-RESPONSE, X-PAYMENT-RESPONSE',
     },

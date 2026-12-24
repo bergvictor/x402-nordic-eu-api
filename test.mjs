@@ -110,3 +110,48 @@ test('GLEIF LEI global endpoint verifies, settles, and returns live LEI records'
   assert.ok(data.count >= 1);
   assert.ok(data.records[0].lei);
 });
+
+test('Streamable HTTP /mcp + /.well-known/x402 + facilitator failover work cleanly', async () => {
+  const wk = await (await handleFetch(new Request('https://api.example.workers.dev/.well-known/x402'), TEST_ENV)).json();
+  assert.equal(wk.resources.length, 5);
+  const ag = await handleFetch(new Request('https://api.example.workers.dev/.well-known/agent.json'), TEST_ENV);
+  assert.equal(ag.status, 200);
+
+  const listRes = await handleFetch(new Request('https://api.example.workers.dev/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  }), TEST_ENV);
+  const listData = await listRes.json();
+  assert.equal(listData.result.tools.length, 6);
+
+  const unpaid = await handleFetch(new Request('https://api.example.workers.dev/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_gleif_lei', arguments: { query: 'Equinor' } } }),
+  }), TEST_ENV);
+  assert.equal(unpaid.status, 402);
+
+  // Test primary facilitator 503 failover to secondary facilitator
+  const failoverEnv = { ...TEST_ENV, FALLBACK_FACILITATOR_URL: 'https://fallback.example.test' };
+  const used = [];
+  const paidRes = await handleFetch(new Request('https://api.example.workers.dev/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'search_gleif_lei', arguments: { query: 'Equinor', limit: 1 }, _meta: { 'x402/payment': { x402Version: 2, payload: {} } } },
+    }),
+  }), failoverEnv, {
+    fetchImpl: async (url) => {
+      used.push(url);
+      if (url.startsWith('https://facilitator.example.test')) return new Response('down', { status: 503 });
+      if (url.endsWith('/verify')) return new Response(JSON.stringify({ isValid: true }), { status: 200 });
+      return new Response(JSON.stringify({ success: true, txHash: '0xfallback' }), { status: 200 });
+    },
+  });
+  assert.equal(paidRes.status, 200);
+  assert.ok(used.some((u) => u.startsWith('https://fallback.example.test/settle')));
+});
